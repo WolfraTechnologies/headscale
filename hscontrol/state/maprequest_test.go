@@ -1100,6 +1100,7 @@ func TestUpdateUserRefreshesNodeNames(t *testing.T) {
 
 	s, err := NewState(cfg)
 	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
 
 	user, _, err := s.CreateUser(types.User{Name: "old-name"})
 	require.NoError(t, err)
@@ -1133,20 +1134,18 @@ func TestUpdateUserRefreshesNodeNames(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "new-name", updated.Name)
-	assert.ElementsMatch(t, []types.NodeID{untagged.ID, tagged.ID}, changes.PeersChanged)
+	// Tagged nodes retain creator metadata but are not owned by the user.
+	assert.Equal(t, []types.NodeID{untagged.ID}, changes.PeersChanged)
 
-	nodes := s.nodeStore.ListNodesByUser(types.UserID(user.ID))
-	require.Equal(t, 2, nodes.Len())
+	for id, want := range map[types.NodeID]string{
+		untagged.ID: "node.new-name.example.com.",
+		tagged.ID:   "tagged.example.com.",
+	} {
+		node, ok := s.nodeStore.GetNode(id)
+		require.True(t, ok)
 
-	for _, node := range nodes.All() {
-		assert.Equal(t, "new-name", node.User().Name())
-		name, err := node.GetFQDN("example.com", true)
+		name, err := node.GetFQDN(cfg.BaseDomain, cfg.DNSConfig.PerUserSubdomains)
 		require.NoError(t, err)
-
-		if node.IsTagged() {
-			assert.Equal(t, "tagged.example.com.", name)
-		} else {
-			assert.Equal(t, "node.new-name.example.com.", name)
-		}
+		assert.Equal(t, want, name)
 	}
 }

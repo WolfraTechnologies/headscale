@@ -565,16 +565,22 @@ func (s *State) UpdateUser(userID types.UserID, updateFn func(*types.User) error
 		return user, change.Change{}, fmt.Errorf("updating policy manager after user update: %w", err)
 	}
 
-	// Refresh the user object embedded in every affected node and emit a map
-	// update for each one. This matters for names derived from user data, such
-	// as per-user MagicDNS names, which must change without requiring the nodes
-	// to reconnect.
-	for _, nodeView := range s.nodeStore.ListNodesByUser(userID).All() {
-		node := nodeView.AsStruct()
-		node.User = user
-		s.nodeStore.PutNode(*node)
-		c = c.Merge(change.NodeAdded(node.ID))
+	// Publish the renamed user's nodes together, without replacing concurrent
+	// map-request updates (including each node's capability version).
+	nodes := s.nodeStore.ListNodesByUser(userID)
+	updates := make(map[types.NodeID]UpdateNodeFunc, nodes.Len())
+	refreshUser := func(node *types.Node) {
+		if node.UserID != nil && *node.UserID == user.ID {
+			node.User = user
+		}
 	}
+
+	for _, node := range nodes.All() {
+		updates[node.ID()] = refreshUser
+		c = c.Merge(change.NodeAdded(node.ID()))
+	}
+
+	s.nodeStore.UpdateNodes(updates)
 
 	return user, c, nil
 }

@@ -578,6 +578,39 @@ func (node *Node) Proto() *v1.Node {
 	return nodeProto
 }
 
+// userDNSDomain retains the fork's pre-0.29 account spelling. In particular,
+// stripping separators rather than replacing them with hyphens keeps existing
+// names stable, and dots in account names delimit subdomains.
+func (node *Node) userDNSDomain() string {
+	if user := node.User; user != nil {
+		name := user.Name
+		if name == "" {
+			name, _, _ = strings.Cut(user.Username(), "@")
+		}
+
+		name = strings.Map(func(r rune) rune {
+			if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '.' {
+				return r
+			}
+
+			return -1
+		}, strings.ToLower(name))
+		name = name[:min(len(name), util.LabelHostnameLength)]
+
+		if len(name) >= 2 && strings.Trim(name, ".-") == name {
+			if user.ProviderIdentifier.Valid {
+				// Reserve space for the stable OIDC identity suffix.
+				suffix := "-" + user.StringID()
+				name = name[:min(len(name), util.LabelHostnameLength-len(suffix))] + suffix
+			}
+
+			return name
+		}
+	}
+
+	return fmt.Sprintf("orphan-%s", node.ID)
+}
+
 // GetFQDN returns the node's DNS name. When perUserSubdomains is true,
 // untagged nodes are named inside their user's subdomain instead of receiving
 // a tailnet-wide alias. Omitting it preserves the stock behavior.
@@ -591,28 +624,7 @@ func (node *Node) GetFQDN(baseDomain string, perUserSubdomains ...bool) (string,
 
 	if baseDomain != "" {
 		if perUser && !node.IsTagged() {
-			// Orphaned nodes get a deterministic name instead of breaking every
-			// unrelated peer's network map. Tagged nodes bypass this logic even
-			// when their creator is recorded in User.
-			userDomain := fmt.Sprintf("orphan-%s", node.ID)
-			if node.User != nil {
-				username := node.User.Name
-				if username == "" {
-					username, _, _ = strings.Cut(node.User.Username(), "@")
-				}
-
-				normalized, err := util.NormaliseHostname(username)
-				if err == nil {
-					userDomain = normalized
-					if node.User.ProviderIdentifier.Valid {
-						// OIDC permits duplicate usernames, so include the stable
-						// account ID to make the namespace collision-proof.
-						userDomain = fmt.Sprintf("%s-%s", userDomain, node.User.StringID())
-					}
-				}
-			}
-
-			hostname = fmt.Sprintf("%s.%s", hostname, userDomain)
+			hostname += "." + node.userDNSDomain()
 		}
 
 		hostname = fmt.Sprintf("%s.%s.", hostname, baseDomain)

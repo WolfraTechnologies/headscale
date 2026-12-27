@@ -20,11 +20,8 @@ func TestResolveMagicDNS(t *testing.T) {
 	IntegrationSkip(t)
 
 	spec := ScenarioSpec{
-		NodesPerUser: len(MustTestVersions) - 1,
+		NodesPerUser: len(MustTestVersions),
 		Users:        []string{"user1", "user2"},
-		// The development HEAD client currently requires a newer Go toolchain
-		// than its Dockerfile provides. Released versions cover this DNS change.
-		Versions: MustTestVersions[1:],
 	}
 
 	scenario, err := NewScenario(spec)
@@ -86,6 +83,15 @@ func TestResolveMagicDNS(t *testing.T) {
 					assert.Contains(ct, result, ip.String(), "IP %s should be found in DNS resolution result from %s to %s", ip.String(), client.Hostname(), peer.Hostname())
 				}
 			}, integrationutil.StatusReadyTimeout, 2*time.Second)
+
+			if client == allClients[0] {
+				oldFQDN := peer.Hostname() + ".headscale.net."
+				assert.EventuallyWithT(t, func(ct *assert.CollectT) {
+					_, _, err := client.Execute([]string{"tailscale", "ip", oldFQDN})
+					assert.Error(ct, err)
+				}, integrationutil.StatusReadyTimeout, 2*time.Second,
+					"untagged base-domain alias %s should not resolve", oldFQDN)
+			}
 		}
 	}
 }
@@ -96,7 +102,6 @@ func TestResolveTaggedMagicDNS(t *testing.T) {
 	spec := ScenarioSpec{
 		NodesPerUser: 1,
 		Users:        []string{"user1"},
-		Versions:     MustTestVersions[1:],
 	}
 
 	scenario, err := NewScenario(spec)
@@ -160,7 +165,6 @@ func TestResolveMagicDNSDefaultOff(t *testing.T) {
 	spec := ScenarioSpec{
 		NodesPerUser: 1,
 		Users:        []string{"user1"},
-		Versions:     MustTestVersions[1:],
 	}
 
 	scenario, err := NewScenario(spec)
@@ -215,7 +219,6 @@ func TestMagicDNSLifecycle(t *testing.T) {
 	spec := ScenarioSpec{
 		NodesPerUser: 1,
 		Users:        []string{"user1"},
-		Versions:     MustTestVersions[1:],
 	}
 
 	scenario, err := NewScenario(spec)
@@ -251,9 +254,9 @@ func TestMagicDNSLifecycle(t *testing.T) {
 
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
 		nodes, err := headscale.ListNodes("user1")
-		assert.NoError(ct, err)
-		assert.Len(ct, nodes, 1)
-		nodeID = nodes[0].GetId()
+		if assert.NoError(ct, err) && assert.Len(ct, nodes, 1) {
+			nodeID = nodes[0].GetId()
+		}
 	}, 30*time.Second, 2*time.Second)
 
 	_, err = headscale.Execute([]string{"headscale", "users", "rename", "--identifier", strconv.FormatUint(userID, 10), "--new-name", "renamed"})
@@ -262,9 +265,10 @@ func TestMagicDNSLifecycle(t *testing.T) {
 	expectedFQDN := client.Hostname() + ".renamed.headscale.net."
 
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
-		fqdn, err := client.FQDN()
-		assert.NoError(ct, err)
-		assert.Equal(ct, expectedFQDN, fqdn)
+		status, err := client.Status()
+		if assert.NoError(ct, err) && assert.NotNil(ct, status.Self) {
+			assert.Equal(ct, expectedFQDN, status.Self.DNSName)
+		}
 	}, 30*time.Second, 2*time.Second)
 
 	oldAlias := client.Hostname() + ".user1.headscale.net."
@@ -287,9 +291,10 @@ func TestMagicDNSLifecycle(t *testing.T) {
 	requireNoErrSync(t, err)
 
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
-		fqdn, err := client.FQDN()
-		assert.NoError(ct, err)
-		assert.Equal(ct, expectedFQDN, fqdn)
+		status, err := client.Status()
+		if assert.NoError(ct, err) && assert.NotNil(ct, status.Self) {
+			assert.Equal(ct, expectedFQDN, status.Self.DNSName)
+		}
 	}, 30*time.Second, 2*time.Second)
 
 	assert.EventuallyWithT(t, func(ct *assert.CollectT) {

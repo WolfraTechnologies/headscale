@@ -1,6 +1,7 @@
 package types
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/netip"
@@ -405,7 +406,7 @@ func TestNodeFQDN(t *testing.T) {
 			node: Node{
 				GivenName: "test",
 				User: &User{
-					Model:              gorm.Model{ID: 42},
+					ID:                 42,
 					Name:               "user",
 					ProviderIdentifier: sql.NullString{String: "issuer/subject", Valid: true},
 				},
@@ -413,6 +414,30 @@ func TestNodeFQDN(t *testing.T) {
 			domain:  "example.com",
 			perUser: true,
 			want:    "test.user-42.example.com.",
+		},
+		{
+			name: "enabled-long-oidc-name-keeps-id-within-label",
+			node: Node{
+				GivenName: "test",
+				User: &User{
+					ID:                 42,
+					Name:               strings.Repeat("a", 63),
+					ProviderIdentifier: sql.NullString{String: "issuer/subject", Valid: true},
+				},
+			},
+			domain:  "example.com",
+			perUser: true,
+			want:    "test." + strings.Repeat("a", 60) + "-42.example.com.",
+		},
+		{
+			name: "enabled-preserves-dotted-account-name",
+			node: Node{
+				GivenName: "test",
+				User:      &User{Name: "First.Last_Name"},
+			},
+			domain:  "example.com",
+			perUser: true,
+			want:    "test.first.lastname.example.com.",
 		},
 		{
 			name: "enabled-missing-user-has-orphan-fallback",
@@ -444,6 +469,7 @@ func TestNodeFQDN(t *testing.T) {
 				},
 			},
 			domain:  "example.com",
+			perUser: true,
 			wantErr: "creating valid FQDN: node has no given name",
 		},
 		{
@@ -453,6 +479,7 @@ func TestNodeFQDN(t *testing.T) {
 				Tags:      []string{"tag:server"},
 			},
 			domain:  "example.com",
+			perUser: true,
 			wantErr: fmt.Sprintf("creating valid FQDN (%s.example.com.): hostname too long, cannot accept more than 255 ASCII chars", strings.Repeat("a", 256)),
 		},
 	}
@@ -461,13 +488,12 @@ func TestNodeFQDN(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := tc.node.GetFQDN(tc.domain, tc.perUser)
 
-			t.Logf("GOT: %q, %q", got, tc.domain)
-
-			if (err != nil) && (err.Error() != tc.wantErr) {
-				t.Errorf("GetFQDN() error = %s, wantErr %s", err, tc.wantErr)
-
+			if tc.wantErr != "" {
+				require.EqualError(t, err, tc.wantErr)
 				return
 			}
+
+			require.NoError(t, err)
 
 			if diff := cmp.Diff(tc.want, got); diff != "" {
 				t.Errorf("GetFQDN unexpected result (-want +got):\n%s", diff)
