@@ -293,6 +293,9 @@ jobs:
           - TestPolicyBrokenConfigCommand
           - TestDERPVerifyEndpoint
           - TestResolveMagicDNS
+          - TestResolveTaggedMagicDNS
+          - TestResolveMagicDNSDefaultOff
+          - TestMagicDNSLifecycle
           - TestResolveMagicDNSExtraRecordsPath
           - TestDERPServerScenario
           - TestDERPServerWebsocketScenario

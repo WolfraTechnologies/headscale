@@ -322,6 +322,10 @@ dns:
   # Whether to use MagicDNS
   magic_dns: true
 
+  # Name user-owned nodes <hostname>.<user>.<base_domain> instead of
+  # <hostname>.<base_domain>. Tagged nodes keep their base-domain names.
+  per_user_subdomains: false
+
   # Defines the base domain to create the hostnames for MagicDNS.
   # This domain _must_ be different from the server_url domain.
   # `base_domain` must be a FQDN, without the trailing dot.

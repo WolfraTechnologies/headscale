@@ -18,23 +18,24 @@ do not change.
 
 ## Pinned package
 
-`packaging/per-user-magicdns.nix` currently pins:
-
-- Revision: `147666ce48cdeeda69e51f96de7f0fc5db979e41`
-- Source hash: `sha256-EYIdCiVQqByt3oxQy11bCkAIPrPQJi/RJcv3W+xbkTg=`
-
-After publishing the fork, change the source URL from the local verification
-path to the reviewed remote fork URL without changing the reviewed revision or
-hash. Re-run `nix-prefetch-git` whenever either changes.
-
-Import the package in Wolfra_IT with:
+Pin the fork as a flake input in Wolfra_IT and commit the reviewed `flake.lock`:
 
 ```nix
-perUserHeadscale = pkgs.callPackage ./packaging/per-user-magicdns.nix { };
+inputs.headscaleFork.url = "github:WolfraTechnologies/headscale";
 ```
 
-The Go module dependencies did not change, so upstream's vendor hash is
-retained.
+Pass that input to the package so the source, Go toolchain and vendor hash
+come from the same revision:
+
+```nix
+perUserHeadscale = pkgs.callPackage "${headscaleFork}/packaging/per-user-magicdns.nix" {
+  inherit headscaleFork;
+};
+```
+
+The 0.29.9 release includes the peer capability fix for mixed Tailscale
+1.106 and older clients. Before upgrading from 0.28, review the
+[release notes](../CHANGELOG.md) and [upstream upgrade guide](https://headscale.net/stable/setup/upgrade/).
 
 ## Build verification
 
@@ -46,23 +47,20 @@ nix build --no-link --no-update-lock-file --no-write-lock-file \
   '.#nixosConfigurations.hub.config.system.build.toplevel'
 ```
 
-Record the resulting immutable `/nix/store/...-nixos-system-hub-...` path. This
-verifies the default-off configuration without changing production. The
-verified closure for the pinned revision is:
-
-```text
-/nix/store/phrji1dpbbczndnhlkr0x6k5h9n75g0x-nixos-system-hub-26.05.20261015.26f4107
-```
+Record the resulting immutable `/nix/store/...-nixos-system-hub-...` path.
+A closure built for the previous release does not verify the new revision.
 
 ## Rollback rehearsal
 
 In the disposable environment:
 
 1. Boot the default-off closure and verify stock `<node>.<baseDomain>` names.
-2. Set `services.headscale.settings.dns.per_user_subdomains = true` and verify
+1. Set `services.headscale.settings.dns.per_user_subdomains = true` and verify
    untagged per-user names, tagged names, and old-alias removal.
-3. Restore the recorded previous closure and verify stock behavior returns.
-4. Confirm no Headscale database migration was required.
+1. Verify a TCP connection between clients on opposite sides of the 1.106
+   boundary. A discovery ping alone does not test the tunnel.
+1. Restore the previous closure, configuration and matching database backup
+   and verify the previous behavior returns.
 
 Do not perform production activation as part of this rehearsal.
 
@@ -77,21 +75,16 @@ Production activation requires separate explicit approval. Before approval:
   needed. Tagged services such as Jellyfin keep their existing names and certs.
 - Enable the setting and verify connected clients, node deletion/recreation,
   user renames, tagged nodes, and old-alias absence.
-- If validation fails, restore the recorded closure and previous configuration.
+- If validation fails, restore the recorded closure, previous configuration
+  and matching database backup before starting the older release.
 
 ## Live validation
 
-Build the exact-revision integration image, then run:
+Follow the [integration runner guide](../cmd/hi/README.md), then run:
 
 ```sh
-HEADSCALE_INTEGRATION_HEADSCALE_IMAGE=headscale-integration:prototype \
-  go run ./cmd/hi run 'TestResolveMagicDNS$'
-HEADSCALE_INTEGRATION_HEADSCALE_IMAGE=headscale-integration:prototype \
-  go run ./cmd/hi run 'TestResolveTaggedMagicDNS$'
-HEADSCALE_INTEGRATION_HEADSCALE_IMAGE=headscale-integration:prototype \
-  go run ./cmd/hi run 'TestResolveMagicDNSDefaultOff$'
-HEADSCALE_INTEGRATION_HEADSCALE_IMAGE=headscale-integration:prototype \
-  go run ./cmd/hi run 'TestMagicDNSLifecycle$'
+go run ./cmd/hi doctor
+go run ./cmd/hi run '^Test(ResolveMagicDNS|ResolveTaggedMagicDNS|ResolveMagicDNSDefaultOff|MagicDNSLifecycle|CurlMixedCapVer)$'
 ```
 
 Also require `go test ./...` and changed-file `golangci-lint` to pass on
