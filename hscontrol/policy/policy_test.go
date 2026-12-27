@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/netip"
 	"testing"
-	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/juanfont/headscale/hscontrol/policy/matcher"
@@ -14,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"tailscale.com/tailcfg"
-	"tailscale.com/types/ptr"
 )
 
 var ap = func(ipStr string) *netip.Addr {
@@ -27,776 +25,9 @@ var p = func(prefStr string) netip.Prefix {
 	return ip
 }
 
-func TestReduceNodes(t *testing.T) {
-	type args struct {
-		nodes types.Nodes
-		rules []tailcfg.FilterRule
-		node  *types.Node
-	}
-	tests := []struct {
-		name string
-		args args
-		want types.Nodes
-	}{
-		{
-			name: "all hosts can talk to each other",
-			args: args{
-				nodes: types.Nodes{ // list of all nodes in the database
-					&types.Node{
-						ID:   1,
-						IPv4: ap("100.64.0.1"),
-						User: &types.User{Name: "joe"},
-					},
-					&types.Node{
-						ID:   2,
-						IPv4: ap("100.64.0.2"),
-						User: &types.User{Name: "marc"},
-					},
-					&types.Node{
-						ID:   3,
-						IPv4: ap("100.64.0.3"),
-						User: &types.User{Name: "mickael"},
-					},
-				},
-				rules: []tailcfg.FilterRule{
-					{
-						SrcIPs: []string{"100.64.0.1", "100.64.0.2", "100.64.0.3"},
-						DstPorts: []tailcfg.NetPortRange{
-							{IP: "*"},
-						},
-					},
-				},
-				node: &types.Node{ // current nodes
-					ID:   1,
-					IPv4: ap("100.64.0.1"),
-					User: &types.User{Name: "joe"},
-				},
-			},
-			want: types.Nodes{
-				&types.Node{
-					ID:   2,
-					IPv4: ap("100.64.0.2"),
-					User: &types.User{Name: "marc"},
-				},
-				&types.Node{
-					ID:   3,
-					IPv4: ap("100.64.0.3"),
-					User: &types.User{Name: "mickael"},
-				},
-			},
-		},
-		{
-			name: "One host can talk to another, but not all hosts",
-			args: args{
-				nodes: types.Nodes{ // list of all nodes in the database
-					&types.Node{
-						ID:   1,
-						IPv4: ap("100.64.0.1"),
-						User: &types.User{Name: "joe"},
-					},
-					&types.Node{
-						ID:   2,
-						IPv4: ap("100.64.0.2"),
-						User: &types.User{Name: "marc"},
-					},
-					&types.Node{
-						ID:   3,
-						IPv4: ap("100.64.0.3"),
-						User: &types.User{Name: "mickael"},
-					},
-				},
-				rules: []tailcfg.FilterRule{ // list of all ACLRules registered
-					{
-						SrcIPs: []string{"100.64.0.1", "100.64.0.2", "100.64.0.3"},
-						DstPorts: []tailcfg.NetPortRange{
-							{IP: "100.64.0.2"},
-						},
-					},
-				},
-				node: &types.Node{ // current nodes
-					ID:   1,
-					IPv4: ap("100.64.0.1"),
-					User: &types.User{Name: "joe"},
-				},
-			},
-			want: types.Nodes{
-				&types.Node{
-					ID:   2,
-					IPv4: ap("100.64.0.2"),
-					User: &types.User{Name: "marc"},
-				},
-			},
-		},
-		{
-			name: "host cannot directly talk to destination, but return path is authorized",
-			args: args{
-				nodes: types.Nodes{ // list of all nodes in the database
-					&types.Node{
-						ID:   1,
-						IPv4: ap("100.64.0.1"),
-						User: &types.User{Name: "joe"},
-					},
-					&types.Node{
-						ID:   2,
-						IPv4: ap("100.64.0.2"),
-						User: &types.User{Name: "marc"},
-					},
-					&types.Node{
-						ID:   3,
-						IPv4: ap("100.64.0.3"),
-						User: &types.User{Name: "mickael"},
-					},
-				},
-				rules: []tailcfg.FilterRule{ // list of all ACLRules registered
-					{
-						SrcIPs: []string{"100.64.0.3"},
-						DstPorts: []tailcfg.NetPortRange{
-							{IP: "100.64.0.2"},
-						},
-					},
-				},
-				node: &types.Node{ // current nodes
-					ID:   2,
-					IPv4: ap("100.64.0.2"),
-					User: &types.User{Name: "marc"},
-				},
-			},
-			want: types.Nodes{
-				&types.Node{
-					ID:   3,
-					IPv4: ap("100.64.0.3"),
-					User: &types.User{Name: "mickael"},
-				},
-			},
-		},
-		{
-			name: "rules allows all hosts to reach one destination",
-			args: args{
-				nodes: types.Nodes{ // list of all nodes in the database
-					&types.Node{
-						ID:   1,
-						IPv4: ap("100.64.0.1"),
-						User: &types.User{Name: "joe"},
-					},
-					&types.Node{
-						ID:   2,
-						IPv4: ap("100.64.0.2"),
-						User: &types.User{Name: "marc"},
-					},
-					&types.Node{
-						ID:   3,
-						IPv4: ap("100.64.0.3"),
-						User: &types.User{Name: "mickael"},
-					},
-				},
-				rules: []tailcfg.FilterRule{ // list of all ACLRules registered
-					{
-						SrcIPs: []string{"*"},
-						DstPorts: []tailcfg.NetPortRange{
-							{IP: "100.64.0.2"},
-						},
-					},
-				},
-				node: &types.Node{ // current nodes
-					ID:   1,
-					IPv4: ap("100.64.0.1"),
-					User: &types.User{Name: "joe"},
-				},
-			},
-			want: types.Nodes{
-				&types.Node{
-					ID:   2,
-					IPv4: ap("100.64.0.2"),
-					User: &types.User{Name: "marc"},
-				},
-			},
-		},
-		{
-			name: "rules allows all hosts to reach one destination, destination can reach all hosts",
-			args: args{
-				nodes: types.Nodes{ // list of all nodes in the database
-					&types.Node{
-						ID:   1,
-						IPv4: ap("100.64.0.1"),
-						User: &types.User{Name: "joe"},
-					},
-					&types.Node{
-						ID:   2,
-						IPv4: ap("100.64.0.2"),
-						User: &types.User{Name: "marc"},
-					},
-					&types.Node{
-						ID:   3,
-						IPv4: ap("100.64.0.3"),
-						User: &types.User{Name: "mickael"},
-					},
-				},
-				rules: []tailcfg.FilterRule{ // list of all ACLRules registered
-					{
-						SrcIPs: []string{"*"},
-						DstPorts: []tailcfg.NetPortRange{
-							{IP: "100.64.0.2"},
-						},
-					},
-				},
-				node: &types.Node{ // current nodes
-					ID:   2,
-					IPv4: ap("100.64.0.2"),
-					User: &types.User{Name: "marc"},
-				},
-			},
-			want: types.Nodes{
-				&types.Node{
-					ID:   1,
-					IPv4: ap("100.64.0.1"),
-					User: &types.User{Name: "joe"},
-				},
-				&types.Node{
-					ID:   3,
-					IPv4: ap("100.64.0.3"),
-					User: &types.User{Name: "mickael"},
-				},
-			},
-		},
-		{
-			name: "rule allows all hosts to reach all destinations",
-			args: args{
-				nodes: types.Nodes{ // list of all nodes in the database
-					&types.Node{
-						ID:   1,
-						IPv4: ap("100.64.0.1"),
-						User: &types.User{Name: "joe"},
-					},
-					&types.Node{
-						ID:   2,
-						IPv4: ap("100.64.0.2"),
-						User: &types.User{Name: "marc"},
-					},
-					&types.Node{
-						ID:   3,
-						IPv4: ap("100.64.0.3"),
-						User: &types.User{Name: "mickael"},
-					},
-				},
-				rules: []tailcfg.FilterRule{ // list of all ACLRules registered
-					{
-						SrcIPs: []string{"*"},
-						DstPorts: []tailcfg.NetPortRange{
-							{IP: "*"},
-						},
-					},
-				},
-				node: &types.Node{ // current nodes
-					ID:   2,
-					IPv4: ap("100.64.0.2"),
-					User: &types.User{Name: "marc"},
-				},
-			},
-			want: types.Nodes{
-				&types.Node{
-					ID:   1,
-					IPv4: ap("100.64.0.1"),
-					User: &types.User{Name: "joe"},
-				},
-				&types.Node{
-					ID:   3,
-					IPv4: ap("100.64.0.3"),
-					User: &types.User{Name: "mickael"},
-				},
-			},
-		},
-		{
-			name: "without rule all communications are forbidden",
-			args: args{
-				nodes: types.Nodes{ // list of all nodes in the database
-					&types.Node{
-						ID:   1,
-						IPv4: ap("100.64.0.1"),
-						User: &types.User{Name: "joe"},
-					},
-					&types.Node{
-						ID:   2,
-						IPv4: ap("100.64.0.2"),
-						User: &types.User{Name: "marc"},
-					},
-					&types.Node{
-						ID:   3,
-						IPv4: ap("100.64.0.3"),
-						User: &types.User{Name: "mickael"},
-					},
-				},
-				rules: []tailcfg.FilterRule{ // list of all ACLRules registered
-				},
-				node: &types.Node{ // current nodes
-					ID:   2,
-					IPv4: ap("100.64.0.2"),
-					User: &types.User{Name: "marc"},
-				},
-			},
-			want: nil,
-		},
-		{
-			// Investigating 699
-			// Found some nodes: [ts-head-8w6paa ts-unstable-lys2ib ts-head-upcrmb ts-unstable-rlwpvr] nodes=ts-head-8w6paa
-			// ACL rules generated ACL=[{"DstPorts":[{"Bits":null,"IP":"*","Ports":{"First":0,"Last":65535}}],"SrcIPs":["fd7a:115c:a1e0::3","100.64.0.3","fd7a:115c:a1e0::4","100.64.0.4"]}]
-			// ACL Cache Map={"100.64.0.3":{"*":{}},"100.64.0.4":{"*":{}},"fd7a:115c:a1e0::3":{"*":{}},"fd7a:115c:a1e0::4":{"*":{}}}
-			name: "issue-699-broken-star",
-			args: args{
-				nodes: types.Nodes{ //
-					&types.Node{
-						ID:       1,
-						Hostname: "ts-head-upcrmb",
-						IPv4:     ap("100.64.0.3"),
-						IPv6:     ap("fd7a:115c:a1e0::3"),
-						User:     &types.User{Name: "user1"},
-					},
-					&types.Node{
-						ID:       2,
-						Hostname: "ts-unstable-rlwpvr",
-						IPv4:     ap("100.64.0.4"),
-						IPv6:     ap("fd7a:115c:a1e0::4"),
-						User:     &types.User{Name: "user1"},
-					},
-					&types.Node{
-						ID:       3,
-						Hostname: "ts-head-8w6paa",
-						IPv4:     ap("100.64.0.1"),
-						IPv6:     ap("fd7a:115c:a1e0::1"),
-						User:     &types.User{Name: "user2"},
-					},
-					&types.Node{
-						ID:       4,
-						Hostname: "ts-unstable-lys2ib",
-						IPv4:     ap("100.64.0.2"),
-						IPv6:     ap("fd7a:115c:a1e0::2"),
-						User:     &types.User{Name: "user2"},
-					},
-				},
-				rules: []tailcfg.FilterRule{ // list of all ACLRules registered
-					{
-						DstPorts: []tailcfg.NetPortRange{
-							{
-								IP:    "*",
-								Ports: tailcfg.PortRange{First: 0, Last: 65535},
-							},
-						},
-						SrcIPs: []string{
-							"fd7a:115c:a1e0::3", "100.64.0.3",
-							"fd7a:115c:a1e0::4", "100.64.0.4",
-						},
-					},
-				},
-				node: &types.Node{ // current nodes
-					ID:       3,
-					Hostname: "ts-head-8w6paa",
-					IPv4:     ap("100.64.0.1"),
-					IPv6:     ap("fd7a:115c:a1e0::1"),
-					User:     &types.User{Name: "user2"},
-				},
-			},
-			want: types.Nodes{
-				&types.Node{
-					ID:       1,
-					Hostname: "ts-head-upcrmb",
-					IPv4:     ap("100.64.0.3"),
-					IPv6:     ap("fd7a:115c:a1e0::3"),
-					User:     &types.User{Name: "user1"},
-				},
-				&types.Node{
-					ID:       2,
-					Hostname: "ts-unstable-rlwpvr",
-					IPv4:     ap("100.64.0.4"),
-					IPv6:     ap("fd7a:115c:a1e0::4"),
-					User:     &types.User{Name: "user1"},
-				},
-			},
-		},
-		{
-			name: "failing-edge-case-during-p3-refactor",
-			args: args{
-				nodes: []*types.Node{
-					{
-						ID:       1,
-						IPv4:     ap("100.64.0.2"),
-						Hostname: "peer1",
-						User:     &types.User{Name: "mini"},
-					},
-					{
-						ID:       2,
-						IPv4:     ap("100.64.0.3"),
-						Hostname: "peer2",
-						User:     &types.User{Name: "peer2"},
-					},
-				},
-				rules: []tailcfg.FilterRule{
-					{
-						SrcIPs: []string{"100.64.0.1/32"},
-						DstPorts: []tailcfg.NetPortRange{
-							{IP: "100.64.0.3/32", Ports: tailcfg.PortRangeAny},
-							{IP: "::/0", Ports: tailcfg.PortRangeAny},
-						},
-					},
-				},
-				node: &types.Node{
-					ID:       0,
-					IPv4:     ap("100.64.0.1"),
-					Hostname: "mini",
-					User:     &types.User{Name: "mini"},
-				},
-			},
-			want: []*types.Node{
-				{
-					ID:       2,
-					IPv4:     ap("100.64.0.3"),
-					Hostname: "peer2",
-					User:     &types.User{Name: "peer2"},
-				},
-			},
-		},
-		{
-			name: "p4-host-in-netmap-user2-dest-bug",
-			args: args{
-				nodes: []*types.Node{
-					{
-						ID:       1,
-						IPv4:     ap("100.64.0.2"),
-						Hostname: "user1-2",
-						User:     &types.User{Name: "user1"},
-					},
-					{
-						ID:       0,
-						IPv4:     ap("100.64.0.1"),
-						Hostname: "user1-1",
-						User:     &types.User{Name: "user1"},
-					},
-					{
-						ID:       3,
-						IPv4:     ap("100.64.0.4"),
-						Hostname: "user2-2",
-						User:     &types.User{Name: "user2"},
-					},
-				},
-				rules: []tailcfg.FilterRule{
-					{
-						SrcIPs: []string{
-							"100.64.0.3/32",
-							"100.64.0.4/32",
-							"fd7a:115c:a1e0::3/128",
-							"fd7a:115c:a1e0::4/128",
-						},
-						DstPorts: []tailcfg.NetPortRange{
-							{IP: "100.64.0.3/32", Ports: tailcfg.PortRangeAny},
-							{IP: "100.64.0.4/32", Ports: tailcfg.PortRangeAny},
-							{IP: "fd7a:115c:a1e0::3/128", Ports: tailcfg.PortRangeAny},
-							{IP: "fd7a:115c:a1e0::4/128", Ports: tailcfg.PortRangeAny},
-						},
-					},
-					{
-						SrcIPs: []string{
-							"100.64.0.1/32",
-							"100.64.0.2/32",
-							"fd7a:115c:a1e0::1/128",
-							"fd7a:115c:a1e0::2/128",
-						},
-						DstPorts: []tailcfg.NetPortRange{
-							{IP: "100.64.0.3/32", Ports: tailcfg.PortRangeAny},
-							{IP: "100.64.0.4/32", Ports: tailcfg.PortRangeAny},
-							{IP: "fd7a:115c:a1e0::3/128", Ports: tailcfg.PortRangeAny},
-							{IP: "fd7a:115c:a1e0::4/128", Ports: tailcfg.PortRangeAny},
-						},
-					},
-				},
-				node: &types.Node{
-					ID:       2,
-					IPv4:     ap("100.64.0.3"),
-					Hostname: "user-2-1",
-					User:     &types.User{Name: "user2"},
-				},
-			},
-			want: []*types.Node{
-				{
-					ID:       1,
-					IPv4:     ap("100.64.0.2"),
-					Hostname: "user1-2",
-					User:     &types.User{Name: "user1"},
-				},
-				{
-					ID:       0,
-					IPv4:     ap("100.64.0.1"),
-					Hostname: "user1-1",
-					User:     &types.User{Name: "user1"},
-				},
-				{
-					ID:       3,
-					IPv4:     ap("100.64.0.4"),
-					Hostname: "user2-2",
-					User:     &types.User{Name: "user2"},
-				},
-			},
-		},
-		{
-			name: "p4-host-in-netmap-user1-dest-bug",
-			args: args{
-				nodes: []*types.Node{
-					{
-						ID:       1,
-						IPv4:     ap("100.64.0.2"),
-						Hostname: "user1-2",
-						User:     &types.User{Name: "user1"},
-					},
-					{
-						ID:       2,
-						IPv4:     ap("100.64.0.3"),
-						Hostname: "user-2-1",
-						User:     &types.User{Name: "user2"},
-					},
-					{
-						ID:       3,
-						IPv4:     ap("100.64.0.4"),
-						Hostname: "user2-2",
-						User:     &types.User{Name: "user2"},
-					},
-				},
-				rules: []tailcfg.FilterRule{
-					{
-						SrcIPs: []string{
-							"100.64.0.1/32",
-							"100.64.0.2/32",
-							"fd7a:115c:a1e0::1/128",
-							"fd7a:115c:a1e0::2/128",
-						},
-						DstPorts: []tailcfg.NetPortRange{
-							{IP: "100.64.0.1/32", Ports: tailcfg.PortRangeAny},
-							{IP: "100.64.0.2/32", Ports: tailcfg.PortRangeAny},
-							{IP: "fd7a:115c:a1e0::1/128", Ports: tailcfg.PortRangeAny},
-							{IP: "fd7a:115c:a1e0::2/128", Ports: tailcfg.PortRangeAny},
-						},
-					},
-					{
-						SrcIPs: []string{
-							"100.64.0.1/32",
-							"100.64.0.2/32",
-							"fd7a:115c:a1e0::1/128",
-							"fd7a:115c:a1e0::2/128",
-						},
-						DstPorts: []tailcfg.NetPortRange{
-							{IP: "100.64.0.3/32", Ports: tailcfg.PortRangeAny},
-							{IP: "100.64.0.4/32", Ports: tailcfg.PortRangeAny},
-							{IP: "fd7a:115c:a1e0::3/128", Ports: tailcfg.PortRangeAny},
-							{IP: "fd7a:115c:a1e0::4/128", Ports: tailcfg.PortRangeAny},
-						},
-					},
-				},
-				node: &types.Node{
-					ID:       0,
-					IPv4:     ap("100.64.0.1"),
-					Hostname: "user1-1",
-					User:     &types.User{Name: "user1"},
-				},
-			},
-			want: []*types.Node{
-				{
-					ID:       1,
-					IPv4:     ap("100.64.0.2"),
-					Hostname: "user1-2",
-					User:     &types.User{Name: "user1"},
-				},
-				{
-					ID:       2,
-					IPv4:     ap("100.64.0.3"),
-					Hostname: "user-2-1",
-					User:     &types.User{Name: "user2"},
-				},
-				{
-					ID:       3,
-					IPv4:     ap("100.64.0.4"),
-					Hostname: "user2-2",
-					User:     &types.User{Name: "user2"},
-				},
-			},
-		},
-		{
-			name: "subnet-router-with-only-route",
-			args: args{
-				nodes: []*types.Node{
-					{
-						ID:       1,
-						IPv4:     ap("100.64.0.1"),
-						Hostname: "user1",
-						User:     &types.User{Name: "user1"},
-					},
-					{
-						ID:       2,
-						IPv4:     ap("100.64.0.2"),
-						Hostname: "router",
-						User:     &types.User{Name: "router"},
-						Hostinfo: &tailcfg.Hostinfo{
-							RoutableIPs: []netip.Prefix{netip.MustParsePrefix("10.33.0.0/16")},
-						},
-						ApprovedRoutes: []netip.Prefix{netip.MustParsePrefix("10.33.0.0/16")},
-					},
-				},
-				rules: []tailcfg.FilterRule{
-					{
-						SrcIPs: []string{
-							"100.64.0.1/32",
-						},
-						DstPorts: []tailcfg.NetPortRange{
-							{IP: "10.33.0.0/16", Ports: tailcfg.PortRangeAny},
-						},
-					},
-				},
-				node: &types.Node{
-					ID:       1,
-					IPv4:     ap("100.64.0.1"),
-					Hostname: "user1",
-					User:     &types.User{Name: "user1"},
-				},
-			},
-			want: []*types.Node{
-				{
-					ID:       2,
-					IPv4:     ap("100.64.0.2"),
-					Hostname: "router",
-					User:     &types.User{Name: "router"},
-					Hostinfo: &tailcfg.Hostinfo{
-						RoutableIPs: []netip.Prefix{netip.MustParsePrefix("10.33.0.0/16")},
-					},
-					ApprovedRoutes: []netip.Prefix{netip.MustParsePrefix("10.33.0.0/16")},
-				},
-			},
-		},
-		{
-			name: "subnet-router-with-only-route-smaller-mask-2181",
-			args: args{
-				nodes: []*types.Node{
-					{
-						ID:       1,
-						IPv4:     ap("100.64.0.1"),
-						Hostname: "router",
-						User:     &types.User{Name: "router"},
-						Hostinfo: &tailcfg.Hostinfo{
-							RoutableIPs: []netip.Prefix{netip.MustParsePrefix("10.99.0.0/16")},
-						},
-						ApprovedRoutes: []netip.Prefix{netip.MustParsePrefix("10.99.0.0/16")},
-					},
-					{
-						ID:       2,
-						IPv4:     ap("100.64.0.2"),
-						Hostname: "node",
-						User:     &types.User{Name: "node"},
-					},
-				},
-				rules: []tailcfg.FilterRule{
-					{
-						SrcIPs: []string{
-							"100.64.0.2/32",
-						},
-						DstPorts: []tailcfg.NetPortRange{
-							{IP: "10.99.0.2/32", Ports: tailcfg.PortRangeAny},
-						},
-					},
-				},
-				node: &types.Node{
-					ID:       1,
-					IPv4:     ap("100.64.0.1"),
-					Hostname: "router",
-					User:     &types.User{Name: "router"},
-					Hostinfo: &tailcfg.Hostinfo{
-						RoutableIPs: []netip.Prefix{netip.MustParsePrefix("10.99.0.0/16")},
-					},
-					ApprovedRoutes: []netip.Prefix{netip.MustParsePrefix("10.99.0.0/16")},
-				},
-			},
-			want: []*types.Node{
-				{
-					ID:       2,
-					IPv4:     ap("100.64.0.2"),
-					Hostname: "node",
-					User:     &types.User{Name: "node"},
-				},
-			},
-		},
-		{
-			name: "node-to-subnet-router-with-only-route-smaller-mask-2181",
-			args: args{
-				nodes: []*types.Node{
-					{
-						ID:       1,
-						IPv4:     ap("100.64.0.1"),
-						Hostname: "router",
-						User:     &types.User{Name: "router"},
-						Hostinfo: &tailcfg.Hostinfo{
-							RoutableIPs: []netip.Prefix{netip.MustParsePrefix("10.99.0.0/16")},
-						},
-						ApprovedRoutes: []netip.Prefix{netip.MustParsePrefix("10.99.0.0/16")},
-					},
-					{
-						ID:       2,
-						IPv4:     ap("100.64.0.2"),
-						Hostname: "node",
-						User:     &types.User{Name: "node"},
-					},
-				},
-				rules: []tailcfg.FilterRule{
-					{
-						SrcIPs: []string{
-							"100.64.0.2/32",
-						},
-						DstPorts: []tailcfg.NetPortRange{
-							{IP: "10.99.0.2/32", Ports: tailcfg.PortRangeAny},
-						},
-					},
-				},
-				node: &types.Node{
-					ID:       2,
-					IPv4:     ap("100.64.0.2"),
-					Hostname: "node",
-					User:     &types.User{Name: "node"},
-				},
-			},
-			want: []*types.Node{
-				{
-					ID:       1,
-					IPv4:     ap("100.64.0.1"),
-					Hostname: "router",
-					User:     &types.User{Name: "router"},
-					Hostinfo: &tailcfg.Hostinfo{
-						RoutableIPs: []netip.Prefix{netip.MustParsePrefix("10.99.0.0/16")},
-					},
-					ApprovedRoutes: []netip.Prefix{netip.MustParsePrefix("10.99.0.0/16")},
-				},
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			matchers := matcher.MatchesFromFilterRules(tt.args.rules)
-			gotViews := ReduceNodes(
-				tt.args.node.View(),
-				tt.args.nodes.ViewSlice(),
-				matchers,
-			)
-			// Convert views back to nodes for comparison in tests
-			var got types.Nodes
-			for _, v := range gotViews.All() {
-				got = append(got, v.AsStruct())
-			}
-			if diff := cmp.Diff(tt.want, got, util.Comparers...); diff != "" {
-				t.Errorf("ReduceNodes() unexpected result (-want +got):\n%s", diff)
-				t.Log("Matchers: ")
-				for _, m := range matchers {
-					t.Log("\t+", m.DebugString())
-				}
-			}
-		})
-	}
-}
-
-func TestReduceNodesFromPolicy(t *testing.T) {
+func TestBuildPeerMapFromPolicy(t *testing.T) {
 	n := func(id types.NodeID, ip, hostname, username string, routess ...string) *types.Node {
-		var routes []netip.Prefix
+		routes := make([]netip.Prefix, 0, len(routess))
 		for _, route := range routess {
 			routes = append(routes, netip.MustParsePrefix(route))
 		}
@@ -891,11 +122,15 @@ func TestReduceNodesFromPolicy(t *testing.T) {
   ]
 }`,
 			node: n(1, "100.64.0.1", "mobile", "mobile"),
+			// autogroup:internet emits no client packet filter, but it
+			// must still produce a matcher: Node.CanAccess uses
+			// matcher.DestsIsTheInternet() + IsExitNode() to surface
+			// exit-node peers (juanfont/headscale#3212).
 			want: types.Nodes{
 				n(2, "100.64.0.2", "server", "server"),
 				n(3, "100.64.0.3", "exit", "server", "0.0.0.0/0", "::/0"),
 			},
-			wantMatchers: 2,
+			wantMatchers: 1,
 		},
 		{
 			name: "2788-exit-node-0000-route",
@@ -938,7 +173,7 @@ func TestReduceNodesFromPolicy(t *testing.T) {
 				n(2, "100.64.0.2", "server", "server"),
 				n(3, "100.64.0.3", "exit", "server", "0.0.0.0/0", "::/0"),
 			},
-			wantMatchers: 2,
+			wantMatchers: 1,
 		},
 		{
 			name: "2788-exit-node-::0-route",
@@ -981,7 +216,7 @@ func TestReduceNodesFromPolicy(t *testing.T) {
 				n(2, "100.64.0.2", "server", "server"),
 				n(3, "100.64.0.3", "exit", "server", "0.0.0.0/0", "::/0"),
 			},
-			wantMatchers: 2,
+			wantMatchers: 1,
 		},
 		{
 			name: "2784-split-exit-node-access",
@@ -1032,8 +267,11 @@ func TestReduceNodesFromPolicy(t *testing.T) {
 	for _, tt := range tests {
 		for idx, pmf := range PolicyManagerFuncsForTest([]byte(tt.policy)) {
 			t.Run(fmt.Sprintf("%s-index%d", tt.name, idx), func(t *testing.T) {
-				var pm PolicyManager
-				var err error
+				var (
+					pm  PolicyManager
+					err error
+				)
+
 				pm, err = pmf(nil, tt.nodes.ViewSlice())
 				require.NoError(t, err)
 
@@ -1041,19 +279,15 @@ func TestReduceNodesFromPolicy(t *testing.T) {
 				require.NoError(t, err)
 				assert.Len(t, matchers, tt.wantMatchers)
 
-				gotViews := ReduceNodes(
-					tt.node.View(),
-					tt.nodes.ViewSlice(),
-					matchers,
-				)
-				// Convert views back to nodes for comparison in tests
-				var got types.Nodes
-				for _, v := range gotViews.All() {
-					got = append(got, v.AsStruct())
+				var want []types.NodeID
+				for _, n := range tt.want {
+					want = append(want, n.ID)
 				}
-				if diff := cmp.Diff(tt.want, got, util.Comparers...); diff != "" {
-					t.Errorf("TestReduceNodesFromPolicy() unexpected result (-want +got):\n%s", diff)
+
+				got := pm.BuildPeerMap(tt.nodes.ViewSlice())[tt.node.ID]
+				if !assert.ElementsMatch(t, want, got) {
 					t.Log("Matchers: ")
+
 					for _, m := range matchers {
 						t.Log("\t+", m.DebugString())
 					}
@@ -1068,27 +302,29 @@ func TestSSHPolicyRules(t *testing.T) {
 		{Name: "user1", Model: gorm.Model{ID: 1}},
 		{Name: "user2", Model: gorm.Model{ID: 2}},
 		{Name: "user3", Model: gorm.Model{ID: 3}},
+		{Name: "alice", Email: "alice@example.com", Model: gorm.Model{ID: 4}},
+		{Name: "bob", Email: "bob@example.com", Model: gorm.Model{ID: 5}},
 	}
 
 	// Create standard node setups used across tests
 	nodeUser1 := types.Node{
 		Hostname: "user1-device",
 		IPv4:     ap("100.64.0.1"),
-		UserID:   ptr.To(uint(1)),
-		User:     ptr.To(users[0]),
+		UserID:   new(uint(1)),
+		User:     new(users[0]),
 	}
 	nodeUser2 := types.Node{
 		Hostname: "user2-device",
 		IPv4:     ap("100.64.0.2"),
-		UserID:   ptr.To(uint(2)),
-		User:     ptr.To(users[1]),
+		UserID:   new(uint(2)),
+		User:     new(users[1]),
 	}
 
 	taggedClient := types.Node{
 		Hostname: "tagged-client",
 		IPv4:     ap("100.64.0.4"),
-		UserID:   ptr.To(uint(2)),
-		User:     ptr.To(users[1]),
+		UserID:   new(uint(2)),
+		User:     new(users[1]),
 		Tags:     []string{"tag:client"},
 	}
 
@@ -1096,9 +332,23 @@ func TestSSHPolicyRules(t *testing.T) {
 	nodeTaggedServer := types.Node{
 		Hostname: "tagged-server",
 		IPv4:     ap("100.64.0.5"),
-		UserID:   ptr.To(uint(1)),
-		User:     ptr.To(users[0]),
+		UserID:   new(uint(1)),
+		User:     new(users[0]),
 		Tags:     []string{"tag:server"},
+	}
+
+	// Nodes for localpart tests (users with email addresses)
+	nodeAlice := types.Node{
+		Hostname: "alice-device",
+		IPv4:     ap("100.64.0.6"),
+		UserID:   new(uint(4)),
+		User:     new(users[3]),
+	}
+	nodeBob := types.Node{
+		Hostname: "bob-device",
+		IPv4:     ap("100.64.0.7"),
+		UserID:   new(uint(5)),
+		User:     new(users[4]),
 	}
 
 	tests := []struct {
@@ -1179,11 +429,12 @@ func TestSSHPolicyRules(t *testing.T) {
 						"root": "",
 					},
 					Action: &tailcfg.SSHAction{
-						Accept:                    true,
-						SessionDuration:           24 * time.Hour,
-						AllowAgentForwarding:      true,
-						AllowLocalPortForwarding:  true,
-						AllowRemotePortForwarding: true,
+						Accept:                    false,
+						SessionDuration:           0,
+						HoldAndDelegate:           "unused-url/machine/ssh/action/$SRC_NODE_ID/to/$DST_NODE_ID?local_user=$LOCAL_USER",
+						AllowAgentForwarding:      false,
+						AllowLocalPortForwarding:  false,
+						AllowRemotePortForwarding: false,
 					},
 				},
 			}},
@@ -1208,7 +459,7 @@ func TestSSHPolicyRules(t *testing.T) {
 					}
 				]
 			}`,
-			wantSSH: &tailcfg.SSHPolicy{Rules: nil},
+			wantSSH: &tailcfg.SSHPolicy{Rules: []*tailcfg.SSHRule{}},
 		},
 		{
 			name:       "invalid-action",
@@ -1231,7 +482,7 @@ func TestSSHPolicyRules(t *testing.T) {
 				]
 			}`,
 			expectErr:    true,
-			errorMessage: `invalid SSH action "invalid", must be one of: accept, check`,
+			errorMessage: `"invalid" is not a valid action`,
 		},
 		{
 			name:       "invalid-check-period",
@@ -1255,10 +506,15 @@ func TestSSHPolicyRules(t *testing.T) {
 				]
 			}`,
 			expectErr:    true,
-			errorMessage: "not a valid duration string",
+			errorMessage: `time: invalid duration "invalid"`,
 		},
+		// `autogroup:invalid` as an SSH user is no longer rejected:
+		// SaaS treats every `autogroup:*` user-string as a literal
+		// label and compiles it into the SSHUsers map. The compat
+		// suite covers this via ssh-malformed-user-autogroup-* — no
+		// dedicated case is needed here.
 		{
-			name:       "unsupported-autogroup",
+			name:       "ssh-user-unknown-autogroup-as-literal",
 			targetNode: taggedClient,
 			peers:      types.Nodes{&nodeUser2},
 			policy: `{
@@ -1277,8 +533,23 @@ func TestSSHPolicyRules(t *testing.T) {
 					}
 				]
 			}`,
-			expectErr:    true,
-			errorMessage: "autogroup \"autogroup:invalid\" is not supported",
+			wantSSH: &tailcfg.SSHPolicy{Rules: []*tailcfg.SSHRule{
+				{
+					Principals: []*tailcfg.SSHPrincipal{
+						{NodeIP: "100.64.0.2"},
+					},
+					SSHUsers: map[string]string{
+						"autogroup:invalid": "autogroup:invalid",
+						"root":              "",
+					},
+					Action: &tailcfg.SSHAction{
+						Accept:                    true,
+						AllowAgentForwarding:      true,
+						AllowLocalPortForwarding:  true,
+						AllowRemotePortForwarding: true,
+					},
+				},
+			}},
 		},
 		{
 			name:       "autogroup-nonroot-should-use-wildcard-with-root-excluded",
@@ -1436,7 +707,110 @@ func TestSSHPolicyRules(t *testing.T) {
 					},
 					SSHUsers: map[string]string{
 						"debian": "debian",
+						"root":   "",
 					},
+					Action: &tailcfg.SSHAction{
+						Accept:                    true,
+						AllowAgentForwarding:      true,
+						AllowLocalPortForwarding:  true,
+						AllowRemotePortForwarding: true,
+					},
+				},
+			}},
+		},
+		{
+			name:       "localpart-maps-email-to-os-user",
+			targetNode: nodeTaggedServer,
+			peers:      types.Nodes{&nodeAlice, &nodeBob},
+			policy: `{
+				"tagOwners": {
+					"tag:server": ["alice@example.com"]
+				},
+				"ssh": [
+					{
+						"action": "accept",
+						"src": ["autogroup:member"],
+						"dst": ["tag:server"],
+						"users": ["localpart:*@example.com"]
+					}
+				]
+			}`,
+			// Per-user common+localpart interleaved: each user gets root deny then localpart.
+			wantSSH: &tailcfg.SSHPolicy{Rules: []*tailcfg.SSHRule{
+				{
+					Principals: []*tailcfg.SSHPrincipal{{NodeIP: "100.64.0.6"}},
+					SSHUsers:   map[string]string{"root": ""},
+					Action: &tailcfg.SSHAction{
+						Accept:                    true,
+						AllowAgentForwarding:      true,
+						AllowLocalPortForwarding:  true,
+						AllowRemotePortForwarding: true,
+					},
+				},
+				{
+					Principals: []*tailcfg.SSHPrincipal{{NodeIP: "100.64.0.6"}},
+					SSHUsers:   map[string]string{"alice": "alice"},
+					Action: &tailcfg.SSHAction{
+						Accept:                    true,
+						AllowAgentForwarding:      true,
+						AllowLocalPortForwarding:  true,
+						AllowRemotePortForwarding: true,
+					},
+				},
+				{
+					Principals: []*tailcfg.SSHPrincipal{{NodeIP: "100.64.0.7"}},
+					SSHUsers:   map[string]string{"root": ""},
+					Action: &tailcfg.SSHAction{
+						Accept:                    true,
+						AllowAgentForwarding:      true,
+						AllowLocalPortForwarding:  true,
+						AllowRemotePortForwarding: true,
+					},
+				},
+				{
+					Principals: []*tailcfg.SSHPrincipal{{NodeIP: "100.64.0.7"}},
+					SSHUsers:   map[string]string{"bob": "bob"},
+					Action: &tailcfg.SSHAction{
+						Accept:                    true,
+						AllowAgentForwarding:      true,
+						AllowLocalPortForwarding:  true,
+						AllowRemotePortForwarding: true,
+					},
+				},
+			}},
+		},
+		{
+			name:       "localpart-combined-with-root",
+			targetNode: nodeTaggedServer,
+			peers:      types.Nodes{&nodeAlice},
+			policy: `{
+				"tagOwners": {
+					"tag:server": ["alice@example.com"]
+				},
+				"ssh": [
+					{
+						"action": "accept",
+						"src": ["autogroup:member"],
+						"dst": ["tag:server"],
+						"users": ["localpart:*@example.com", "root"]
+					}
+				]
+			}`,
+			// Common root rule followed by alice's per-user localpart rule (interleaved).
+			wantSSH: &tailcfg.SSHPolicy{Rules: []*tailcfg.SSHRule{
+				{
+					Principals: []*tailcfg.SSHPrincipal{{NodeIP: "100.64.0.6"}},
+					SSHUsers:   map[string]string{"root": "root"},
+					Action: &tailcfg.SSHAction{
+						Accept:                    true,
+						AllowAgentForwarding:      true,
+						AllowLocalPortForwarding:  true,
+						AllowRemotePortForwarding: true,
+					},
+				},
+				{
+					Principals: []*tailcfg.SSHPrincipal{{NodeIP: "100.64.0.6"}},
+					SSHUsers:   map[string]string{"alice": "alice"},
 					Action: &tailcfg.SSHAction{
 						Accept:                    true,
 						AllowAgentForwarding:      true,
@@ -1451,19 +825,23 @@ func TestSSHPolicyRules(t *testing.T) {
 	for _, tt := range tests {
 		for idx, pmf := range PolicyManagerFuncsForTest([]byte(tt.policy)) {
 			t.Run(fmt.Sprintf("%s-index%d", tt.name, idx), func(t *testing.T) {
-				var pm PolicyManager
-				var err error
+				var (
+					pm  PolicyManager
+					err error
+				)
+
 				pm, err = pmf(users, append(tt.peers, &tt.targetNode).ViewSlice())
 
 				if tt.expectErr {
 					require.Error(t, err)
 					require.Contains(t, err.Error(), tt.errorMessage)
+
 					return
 				}
 
 				require.NoError(t, err)
 
-				got, err := pm.SSHPolicy(tt.targetNode.View())
+				got, err := pm.SSHPolicy("unused-url", tt.targetNode.View())
 				require.NoError(t, err)
 
 				if diff := cmp.Diff(tt.wantSSH, got); diff != "" {
@@ -1480,6 +858,7 @@ func TestReduceRoutes(t *testing.T) {
 		routes []netip.Prefix
 		rules  []tailcfg.FilterRule
 	}
+
 	tests := []struct {
 		name string
 		args args
@@ -2096,11 +1475,133 @@ func TestReduceRoutes(t *testing.T) {
 				netip.MustParsePrefix("192.168.1.0/14"),
 			},
 		},
+		// Subnet-to-subnet tests for issue #3157.
+		// When an ACL references subnet CIDRs as both source and destination,
+		// the subnet routers for those subnets must receive routes to each
+		// other's subnets.
+		{
+			name: "subnet-to-subnet-src-router-gets-dst-route-3157",
+			args: args{
+				node: &types.Node{
+					ID:   1,
+					IPv4: ap("100.64.0.1"),
+					User: &types.User{Name: "router-a"},
+					Hostinfo: &tailcfg.Hostinfo{
+						RoutableIPs: []netip.Prefix{
+							netip.MustParsePrefix("10.88.8.0/24"),
+						},
+					},
+					ApprovedRoutes: []netip.Prefix{
+						netip.MustParsePrefix("10.88.8.0/24"),
+					},
+				},
+				routes: []netip.Prefix{
+					netip.MustParsePrefix("10.99.9.0/24"),
+				},
+				rules: []tailcfg.FilterRule{
+					{
+						SrcIPs: []string{"10.88.8.0/24"},
+						DstPorts: []tailcfg.NetPortRange{
+							{IP: "10.99.9.0/24", Ports: tailcfg.PortRangeAny},
+						},
+					},
+				},
+			},
+			want: []netip.Prefix{
+				netip.MustParsePrefix("10.99.9.0/24"),
+			},
+		},
+		{
+			name: "subnet-to-subnet-dst-router-gets-src-route-3157",
+			args: args{
+				node: &types.Node{
+					ID:   2,
+					IPv4: ap("100.64.0.2"),
+					User: &types.User{Name: "router-b"},
+					Hostinfo: &tailcfg.Hostinfo{
+						RoutableIPs: []netip.Prefix{
+							netip.MustParsePrefix("10.99.9.0/24"),
+						},
+					},
+					ApprovedRoutes: []netip.Prefix{
+						netip.MustParsePrefix("10.99.9.0/24"),
+					},
+				},
+				routes: []netip.Prefix{
+					netip.MustParsePrefix("10.88.8.0/24"),
+				},
+				rules: []tailcfg.FilterRule{
+					{
+						SrcIPs: []string{"10.88.8.0/24"},
+						DstPorts: []tailcfg.NetPortRange{
+							{IP: "10.99.9.0/24", Ports: tailcfg.PortRangeAny},
+						},
+					},
+				},
+			},
+			want: []netip.Prefix{
+				netip.MustParsePrefix("10.88.8.0/24"),
+			},
+		},
+		{
+			name: "subnet-to-subnet-regular-node-no-route-leak-3157",
+			args: args{
+				node: &types.Node{
+					ID:   3,
+					IPv4: ap("100.64.0.3"),
+					User: &types.User{Name: "regular-node"},
+				},
+				routes: []netip.Prefix{
+					netip.MustParsePrefix("10.88.8.0/24"),
+					netip.MustParsePrefix("10.99.9.0/24"),
+				},
+				rules: []tailcfg.FilterRule{
+					{
+						SrcIPs: []string{"10.88.8.0/24"},
+						DstPorts: []tailcfg.NetPortRange{
+							{IP: "10.99.9.0/24", Ports: tailcfg.PortRangeAny},
+						},
+					},
+				},
+			},
+			want: nil,
+		},
+		{
+			name: "subnet-to-subnet-unrelated-router-no-route-leak-3157",
+			args: args{
+				node: &types.Node{
+					ID:   4,
+					IPv4: ap("100.64.0.4"),
+					User: &types.User{Name: "router-c"},
+					Hostinfo: &tailcfg.Hostinfo{
+						RoutableIPs: []netip.Prefix{
+							netip.MustParsePrefix("172.16.0.0/24"),
+						},
+					},
+					ApprovedRoutes: []netip.Prefix{
+						netip.MustParsePrefix("172.16.0.0/24"),
+					},
+				},
+				routes: []netip.Prefix{
+					netip.MustParsePrefix("10.88.8.0/24"),
+				},
+				rules: []tailcfg.FilterRule{
+					{
+						SrcIPs: []string{"10.88.8.0/24"},
+						DstPorts: []tailcfg.NetPortRange{
+							{IP: "10.99.9.0/24", Ports: tailcfg.PortRangeAny},
+						},
+					},
+				},
+			},
+			want: nil,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			matchers := matcher.MatchesFromFilterRules(tt.args.rules)
+
 			got := ReduceRoutes(
 				tt.args.node.View(),
 				tt.args.routes,

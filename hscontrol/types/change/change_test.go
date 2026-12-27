@@ -1,12 +1,17 @@
 package change
 
 import (
+	"encoding/json"
+	"net/netip"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"tailscale.com/tailcfg"
+	"tailscale.com/types/key"
 )
 
 func TestChange_FieldSync(t *testing.T) {
@@ -16,8 +21,8 @@ func TestChange_FieldSync(t *testing.T) {
 	typ := reflect.TypeFor[Change]()
 	boolCount := 0
 
-	for i := range typ.NumField() {
-		if typ.Field(i).Type.Kind() == reflect.Bool {
+	for field := range typ.Fields() {
+		if field.Type.Kind() == reflect.Bool {
 			boolCount++
 		}
 	}
@@ -25,6 +30,83 @@ func TestChange_FieldSync(t *testing.T) {
 	if len(fieldNames) != boolCount {
 		t.Fatalf("boolFieldNames() returns %d fields but struct has %d bool fields; "+
 			"update boolFieldNames() when adding new bool fields", len(fieldNames), boolCount)
+	}
+}
+
+// TestChange_FullUpdateSubsumesAllButPing classifies every [Change] field by
+// whether a full update covers it. A full is rendered from state at drain
+// time, so it covers anything describing state; a one-shot command is not
+// state and must survive the collapse. A new field fails here until it is
+// classified.
+func TestChange_FullUpdateSubsumesAllButPing(t *testing.T) {
+	const self = types.NodeID(1)
+
+	// true: the field carries a command the full cannot re-render.
+	carried := map[string]bool{
+		"Reason":                         false, // logging only
+		"TargetNode":                     false, // routing; the full is queued per node
+		"OriginNode":                     false, // self detection; the full includes self
+		"IncludeSelf":                    false,
+		"IncludeDERPMap":                 false,
+		"IncludeDNS":                     false,
+		"IncludeDomain":                  false,
+		"IncludePolicy":                  false,
+		"PeersChanged":                   false, // SendAllPeers re-lists every peer
+		"PeersRemoved":                   false, // diffed from the full's peer list
+		"PeerPatches":                    false, // peers rendered from current state
+		"SendAllPeers":                   false,
+		"DeletedNodes":                   false, // torn down in addToBatch before the collapse
+		"RequiresRuntimePeerComputation": false, // SendAllPeers recomputes visibility
+		"PingRequest":                    true,
+	}
+
+	typ := reflect.TypeFor[Change]()
+	require.Len(t, carried, typ.NumField(), "classify every Change field")
+
+	for field := range typ.Fields() {
+		t.Run(field.Name, func(t *testing.T) {
+			isCarried, ok := carried[field.Name]
+			require.True(t, ok, "field %s is not classified", field.Name)
+
+			// Addressed to self, so only the field under test decides.
+			c := Change{TargetNode: self}
+
+			v := reflect.ValueOf(&c).Elem().FieldByIndex(field.Index)
+			setNonZero(t, v, self)
+			require.False(t, v.IsZero())
+
+			got := CollapseToFull(self, []Change{c, FullUpdate()})
+
+			want := []Change{FullUpdate()}
+			if isCarried {
+				want = append(want, PingNode(self, c.PingRequest))
+			}
+
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
+// setNonZero sets v to a non-zero value; node IDs get id so the change is
+// addressed to the node under test.
+func setNonZero(t *testing.T, v reflect.Value, id types.NodeID) {
+	t.Helper()
+
+	switch v.Kind() { //nolint:exhaustive // only the kinds Change uses; default fails the test
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.String:
+		v.SetString("set")
+	case reflect.Uint64:
+		v.SetUint(id.Uint64())
+	case reflect.Pointer:
+		v.Set(reflect.New(v.Type().Elem()))
+	case reflect.Slice:
+		s := reflect.MakeSlice(v.Type(), 1, 1)
+		setNonZero(t, s.Index(0), id)
+		v.Set(s)
+	default:
+		t.Fatalf("setNonZero: unhandled kind %s", v.Kind())
 	}
 }
 
@@ -85,8 +167,18 @@ func TestChange_IsEmpty(t *testing.T) {
 			want:     false,
 		},
 		{
+			name:     "DeletedNodes not empty",
+			response: Change{DeletedNodes: []types.NodeID{1}},
+			want:     false,
+		},
+		{
 			name:     "PeerPatches not empty",
 			response: Change{PeerPatches: []*tailcfg.PeerChange{{}}},
+			want:     false,
+		},
+		{
+			name:     "PingRequest not empty",
+			response: Change{PingRequest: &tailcfg.PingRequest{URL: "https://example.com"}},
 			want:     false,
 		},
 	}
@@ -138,6 +230,11 @@ func TestChange_IsSelfOnly(t *testing.T) {
 		{
 			name:     "self only with PeersRemoved is not self only",
 			response: Change{TargetNode: 1, IncludeSelf: true, PeersRemoved: []types.NodeID{2}},
+			want:     false,
+		},
+		{
+			name:     "self only with DeletedNodes is not self only",
+			response: Change{TargetNode: 1, IncludeSelf: true, DeletedNodes: []types.NodeID{2}},
 			want:     false,
 		},
 		{
@@ -210,6 +307,12 @@ func TestChange_Merge(t *testing.T) {
 			want: Change{PeersRemoved: []types.NodeID{1, 2, 3}},
 		},
 		{
+			name: "deleted nodes deduplicated",
+			r1:   Change{DeletedNodes: []types.NodeID{1, 2}},
+			r2:   Change{DeletedNodes: []types.NodeID{2, 3}},
+			want: Change{DeletedNodes: []types.NodeID{1, 2, 3}},
+		},
+		{
 			name: "peer patches concatenated",
 			r1:   Change{PeerPatches: []*tailcfg.PeerChange{{NodeID: 1}}},
 			r2:   Change{PeerPatches: []*tailcfg.PeerChange{{NodeID: 2}}},
@@ -263,11 +366,122 @@ func TestChange_Merge(t *testing.T) {
 			r2:   Change{TargetNode: 42},
 			want: Change{TargetNode: 42, IncludeSelf: true},
 		},
+		{
+			name: "PingRequest preserved from first",
+			r1:   Change{PingRequest: &tailcfg.PingRequest{URL: "first"}},
+			r2:   Change{IncludeSelf: true},
+			want: Change{PingRequest: &tailcfg.PingRequest{URL: "first"}, IncludeSelf: true},
+		},
+		{
+			name: "PingRequest preserved from second when first is nil",
+			r1:   Change{IncludeSelf: true},
+			r2:   Change{PingRequest: &tailcfg.PingRequest{URL: "second"}},
+			want: Change{PingRequest: &tailcfg.PingRequest{URL: "second"}, IncludeSelf: true},
+		},
+		{
+			name: "PingRequest first wins when both set",
+			r1:   Change{PingRequest: &tailcfg.PingRequest{URL: "first"}},
+			r2:   Change{PingRequest: &tailcfg.PingRequest{URL: "second"}},
+			want: Change{PingRequest: &tailcfg.PingRequest{URL: "first"}},
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := tt.r1.Merge(tt.r2)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestChange_IsBroadcastPolicyChange(t *testing.T) {
+	originUpdate := PolicyChange()
+	originUpdate.OriginNode = 7
+
+	targeted := PolicyChange()
+	targeted.TargetNode = 7
+
+	tests := []struct {
+		name string
+		c    Change
+		want bool
+	}{
+		{name: "policy change", c: PolicyChange(), want: true},
+		{name: "self-update recompute", c: originUpdate, want: false},
+		{name: "targeted recompute", c: targeted, want: false},
+		{name: "online patch", c: NodeOnline(1), want: false},
+		{name: "full update", c: FullUpdate(), want: false},
+		{name: "derp map", c: DERPMap(), want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.c.IsBroadcastPolicyChange())
+		})
+	}
+}
+
+func TestDedupePolicyChanges(t *testing.T) {
+	// originRecompute is a runtime recompute carrying node-specific payload
+	// (OriginNode), so it is not the canonical broadcast PolicyChange and must
+	// never be coalesced away.
+	originRecompute := PolicyChange()
+	originRecompute.OriginNode = 7
+
+	tests := []struct {
+		name    string
+		changes []Change
+		want    []Change
+	}{
+		{
+			name:    "nil is a no-op",
+			changes: nil,
+			want:    nil,
+		},
+		{
+			name:    "single policy change is unchanged",
+			changes: []Change{PolicyChange()},
+			want:    []Change{PolicyChange()},
+		},
+		{
+			name:    "identical policy changes collapse to one",
+			changes: []Change{PolicyChange(), PolicyChange(), PolicyChange()},
+			want:    []Change{PolicyChange()},
+		},
+		{
+			name: "peer patches survive between collapsed policy changes",
+			changes: []Change{
+				NodeOnline(1), PolicyChange(), NodeOnline(2), PolicyChange(), NodeOffline(3),
+			},
+			want: []Change{
+				NodeOnline(1), PolicyChange(), NodeOnline(2), NodeOffline(3),
+			},
+		},
+		{
+			name:    "NodeAdded is preserved, not treated as a recompute",
+			changes: []Change{PolicyChange(), NodeAdded(5), PolicyChange()},
+			want:    []Change{PolicyChange(), NodeAdded(5)},
+		},
+		{
+			name:    "recompute carrying OriginNode is kept alongside the canonical one",
+			changes: []Change{PolicyChange(), originRecompute, PolicyChange()},
+			want:    []Change{PolicyChange(), originRecompute},
+		},
+		{
+			name:    "non-canonical recomputes are not collapsed",
+			changes: []Change{originRecompute, originRecompute},
+			want:    []Change{originRecompute, originRecompute},
+		},
+		{
+			name:    "changes without any recompute are unchanged",
+			changes: []Change{NodeOnline(1), DERPMap()},
+			want:    []Change{NodeOnline(1), DERPMap()},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := DedupePolicyChanges(tt.changes)
 			assert.Equal(t, tt.want, got)
 		})
 	}
@@ -328,6 +542,7 @@ func TestSelfUpdate(t *testing.T) {
 	assert.Equal(t, "self update", r.Reason)
 	assert.Equal(t, types.NodeID(42), r.TargetNode)
 	assert.True(t, r.IncludeSelf)
+	assert.True(t, r.IncludeDNS, "DNS config derives from the node's own CapMap and Hostinfo")
 	assert.True(t, r.IsSelfOnly())
 }
 
@@ -336,14 +551,6 @@ func TestPolicyAndPeers(t *testing.T) {
 	assert.Equal(t, "policy and peers update", r.Reason)
 	assert.True(t, r.IncludePolicy)
 	assert.Equal(t, []types.NodeID{1, 2, 3}, r.PeersChanged)
-}
-
-func TestVisibilityChange(t *testing.T) {
-	r := VisibilityChange("tag change", []types.NodeID{1}, []types.NodeID{2, 3})
-	assert.Equal(t, "tag change", r.Reason)
-	assert.True(t, r.IncludePolicy)
-	assert.Equal(t, []types.NodeID{1}, r.PeersChanged)
-	assert.Equal(t, []types.NodeID{2, 3}, r.PeersRemoved)
 }
 
 func TestPeersChanged(t *testing.T) {
@@ -357,6 +564,13 @@ func TestPeersRemoved(t *testing.T) {
 	r := PeersRemoved(1, 2, 3)
 	assert.Equal(t, "peers removed", r.Reason)
 	assert.Equal(t, []types.NodeID{1, 2, 3}, r.PeersRemoved)
+}
+
+func TestNodeRemoved(t *testing.T) {
+	r := NodeRemoved(42)
+	assert.Equal(t, "node removed", r.Reason)
+	assert.Equal(t, []types.NodeID{42}, r.PeersRemoved)
+	assert.Equal(t, []types.NodeID{42}, r.DeletedNodes)
 }
 
 func TestPeerPatched(t *testing.T) {
@@ -418,9 +632,17 @@ func TestChange_Type(t *testing.T) {
 			want:     "config",
 		},
 		{
-			name:     "empty is unknown",
+			name: "ping request",
+			response: Change{
+				PingRequest: &tailcfg.PingRequest{URL: "https://example.com"},
+				TargetNode:  1,
+			},
+			want: "ping",
+		},
+		{
+			name:     "empty",
 			response: Change{},
-			want:     "unknown",
+			want:     "empty",
 		},
 	}
 
@@ -428,6 +650,82 @@ func TestChange_Type(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := tt.response.Type()
 			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestPingNode(t *testing.T) {
+	pr := &tailcfg.PingRequest{URL: "https://example.com/ping", URLIsNoise: true, Log: true}
+	r := PingNode(42, pr)
+	assert.Equal(t, "ping node", r.Reason)
+	assert.Equal(t, types.NodeID(42), r.TargetNode)
+	assert.Equal(t, pr, r.PingRequest)
+	assert.True(t, r.IsTargetedToNode())
+	assert.False(t, r.IsEmpty())
+	assert.Equal(t, "ping", r.Type())
+}
+
+func TestCollapseToFullKeepsPings(t *testing.T) {
+	const self = types.NodeID(1)
+
+	prA := &tailcfg.PingRequest{URL: "https://example.com/ping/a"}
+	prB := &tailcfg.PingRequest{URL: "https://example.com/ping/b"}
+	prOther := &tailcfg.PingRequest{URL: "https://example.com/ping/other"}
+
+	tests := []struct {
+		name    string
+		changes []Change
+		want    []Change
+	}{
+		{
+			name:    "nil yields a lone full",
+			changes: nil,
+			want:    []Change{FullUpdate()},
+		},
+		{
+			name:    "state changes are subsumed",
+			changes: []Change{NodeOnline(2), PolicyChange(), SelfUpdate(self), UserRemoved()},
+			want:    []Change{FullUpdate()},
+		},
+		{
+			name:    "pings follow the full in order",
+			changes: []Change{PingNode(self, prA), NodeOnline(2), PingNode(self, prB)},
+			want:    []Change{FullUpdate(), PingNode(self, prA), PingNode(self, prB)},
+		},
+		{
+			name:    "ping for another node is not taken",
+			changes: []Change{PingNode(2, prOther), PingNode(self, prA)},
+			want:    []Change{FullUpdate(), PingNode(self, prA)},
+		},
+		{
+			name:    "merged ping is rescued ping-only",
+			changes: []Change{PingNode(self, prA).Merge(NodeOnline(3)).Merge(SelfUpdate(self))},
+			want:    []Change{FullUpdate(), PingNode(self, prA)},
+		},
+		{
+			name:    "untargeted ping is dropped",
+			changes: []Change{{Reason: "broadcast ping", PingRequest: prA}},
+			want:    []Change{FullUpdate()},
+		},
+		{
+			name:    "fulls never stack",
+			changes: []Change{FullUpdate(), PingNode(self, prA), UserAdded(), FullUpdate()},
+			want:    []Change{FullUpdate(), PingNode(self, prA)},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := CollapseToFull(self, tt.changes)
+			assert.Equal(t, tt.want, got)
+
+			require.NotEmpty(t, got)
+			assert.True(t, got[0].IsFull(), "first entry must be the full")
+
+			for _, c := range got[1:] {
+				assert.False(t, c.IsFull(), "only one full per collapse")
+				assert.Equal(t, PingNode(self, c.PingRequest), c, "rescued entries are ping-only")
+			}
 		})
 	}
 }
@@ -476,4 +774,90 @@ func TestUniqueNodeIDs(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestNodeOnlineOfflineForSubnetRouter(t *testing.T) {
+	route := netip.MustParsePrefix("10.0.0.0/24")
+	router := types.Node{
+		ID:             1,
+		Hostinfo:       &tailcfg.Hostinfo{RoutableIPs: []netip.Prefix{route}},
+		ApprovedRoutes: []netip.Prefix{route},
+	}
+	view := router.View()
+	require.True(t, view.IsSubnetRouter(), "test node must be a subnet router")
+
+	tests := []struct {
+		name       string
+		got        Change
+		wantOnline bool
+	}{
+		{name: "online", got: NodeOnlineFor(view), wantOnline: true},
+		{name: "offline", got: NodeOfflineFor(view), wantOnline: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// A subnet router's online/offline transition rides the lightweight
+			// peer patch, not a full update: the gated PolicyChange that
+			// State.Connect/Disconnect emit owns the netmap recompute.
+			assert.False(t, tt.got.IsFull(),
+				"subnet router online/offline must be a peer patch, not a full update")
+
+			require.NotEmpty(t, tt.got.PeerPatches,
+				"expected an online/offline peer patch")
+
+			patch := tt.got.PeerPatches[0]
+			assert.Equal(t, view.ID().NodeID(), patch.NodeID)
+
+			require.NotNil(t, patch.Online)
+			assert.Equal(t, tt.wantOnline, *patch.Online)
+		})
+	}
+}
+
+// TestNodeKeyRotatedEmitsPatchNotWholeNode proves a relogin is delivered to
+// peers as an incremental peer patch, not a whole-node add. A whole-node add is
+// non-patchifiable on the tailscale client whenever Hostinfo changed (which it
+// does on relogin), forcing the broken NodeMutationAdd path that strands a
+// re-keyed, momentarily-endpoint-less peer.
+func TestNodeKeyRotatedEmitsPatchNotWholeNode(t *testing.T) {
+	expiry := time.Now().Add(24 * time.Hour).UTC()
+	node := types.Node{
+		ID:        7,
+		NodeKey:   key.NewNode().Public(),
+		DiscoKey:  key.NewDisco().Public(),
+		Endpoints: []netip.AddrPort{netip.MustParseAddrPort("192.168.1.9:41641")},
+		Expiry:    &expiry,
+	}
+	view := node.View()
+
+	c := NodeKeyRotated(view)
+
+	assert.False(t, c.IsFull(), "relogin must be a peer patch, not a full update")
+	assert.Empty(t, c.PeersChanged, "relogin must not emit a whole-node PeersChanged")
+	require.Len(t, c.PeerPatches, 1, "relogin must emit exactly one peer patch")
+
+	patch := c.PeerPatches[0]
+	assert.Equal(t, view.ID().NodeID(), patch.NodeID)
+	require.NotNil(t, patch.Key, "patch must carry the rotated NodeKey")
+	assert.Equal(t, node.NodeKey, *patch.Key)
+	require.NotNil(t, patch.KeyExpiry, "patch must carry KeyExpiry to (un)expire the peer")
+	assert.Equal(t, expiry, *patch.KeyExpiry)
+	assert.Equal(t, []netip.AddrPort(node.Endpoints), patch.Endpoints, "patch must carry endpoints")
+}
+
+// TestNodeKeyRotatedSendsExpiryInUTC proves the patch carries the expiry in
+// UTC, as [types.NodeView.TailNode] does. PostgreSQL loads it in the server's
+// zone, where an expiry late in 9999 is already in the year 10000, which
+// json.Marshal refuses.
+func TestNodeKeyRotatedSendsExpiryInUTC(t *testing.T) {
+	latest := time.Date(9999, time.December, 31, 23, 59, 59, 0, time.UTC)
+	loaded := latest.In(time.FixedZone("", 60*60))
+
+	c := NodeKeyRotated((&types.Node{ID: 7, Expiry: &loaded}).View())
+	require.Len(t, c.PeerPatches, 1)
+
+	_, err := json.Marshal(c.PeerPatches[0])
+	require.NoError(t, err)
+	assert.True(t, latest.Equal(*c.PeerPatches[0].KeyExpiry))
 }

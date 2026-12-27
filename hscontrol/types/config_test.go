@@ -1,7 +1,9 @@
 package types
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -26,7 +28,7 @@ func TestReadConfig(t *testing.T) {
 		{
 			name:       "unmarshal-dns-full-config",
 			configPath: "testdata/dns_full.yaml",
-			setup: func(t *testing.T) (any, error) {
+			setup: func(t *testing.T) (any, error) { //nolint:thelper
 				dns, err := dns()
 				if err != nil {
 					return nil, err
@@ -61,7 +63,7 @@ func TestReadConfig(t *testing.T) {
 		{
 			name:       "dns-to-tailcfg.DNSConfig",
 			configPath: "testdata/dns_full.yaml",
-			setup: func(t *testing.T) (any, error) {
+			setup: func(t *testing.T) (any, error) { //nolint:thelper
 				dns, err := dns()
 				if err != nil {
 					return nil, err
@@ -92,7 +94,7 @@ func TestReadConfig(t *testing.T) {
 		{
 			name:       "unmarshal-dns-full-no-magic",
 			configPath: "testdata/dns_full_no_magic.yaml",
-			setup: func(t *testing.T) (any, error) {
+			setup: func(t *testing.T) (any, error) { //nolint:thelper
 				dns, err := dns()
 				if err != nil {
 					return nil, err
@@ -127,7 +129,7 @@ func TestReadConfig(t *testing.T) {
 		{
 			name:       "dns-to-tailcfg.DNSConfig",
 			configPath: "testdata/dns_full_no_magic.yaml",
-			setup: func(t *testing.T) (any, error) {
+			setup: func(t *testing.T) (any, error) { //nolint:thelper
 				dns, err := dns()
 				if err != nil {
 					return nil, err
@@ -158,7 +160,7 @@ func TestReadConfig(t *testing.T) {
 		{
 			name:       "base-domain-in-server-url-err",
 			configPath: "testdata/base-domain-in-server-url.yaml",
-			setup: func(t *testing.T) (any, error) {
+			setup: func(t *testing.T) (any, error) { //nolint:thelper
 				return LoadServerConfig()
 			},
 			want:    nil,
@@ -167,7 +169,7 @@ func TestReadConfig(t *testing.T) {
 		{
 			name:       "base-domain-not-in-server-url",
 			configPath: "testdata/base-domain-not-in-server-url.yaml",
-			setup: func(t *testing.T) (any, error) {
+			setup: func(t *testing.T) (any, error) { //nolint:thelper
 				cfg, err := LoadServerConfig()
 				if err != nil {
 					return nil, err
@@ -187,7 +189,7 @@ func TestReadConfig(t *testing.T) {
 		{
 			name:       "dns-override-true-errors",
 			configPath: "testdata/dns-override-true-error.yaml",
-			setup: func(t *testing.T) (any, error) {
+			setup: func(t *testing.T) (any, error) { //nolint:thelper
 				return LoadServerConfig()
 			},
 			wantErr: "Fatal config error: dns.nameservers.global must be set when dns.override_local_dns is true",
@@ -195,7 +197,7 @@ func TestReadConfig(t *testing.T) {
 		{
 			name:       "dns-override-true",
 			configPath: "testdata/dns-override-true.yaml",
-			setup: func(t *testing.T) (any, error) {
+			setup: func(t *testing.T) (any, error) { //nolint:thelper
 				_, err := LoadServerConfig()
 				if err != nil {
 					return nil, err
@@ -221,7 +223,7 @@ func TestReadConfig(t *testing.T) {
 		{
 			name:       "policy-path-is-loaded",
 			configPath: "testdata/policy-path-is-loaded.yaml",
-			setup: func(t *testing.T) (any, error) {
+			setup: func(t *testing.T) (any, error) { //nolint:thelper // inline test closure
 				cfg, err := LoadServerConfig()
 				if err != nil {
 					return nil, err
@@ -242,6 +244,7 @@ func TestReadConfig(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			viper.Reset()
+
 			err := LoadConfig(tt.configPath, true)
 			require.NoError(t, err)
 
@@ -276,14 +279,14 @@ func TestReadConfigFromEnv(t *testing.T) {
 				"HEADSCALE_DATABASE_SQLITE_WRITE_AHEAD_LOG": "false",
 				"HEADSCALE_PREFIXES_V4":                     "100.64.0.0/10",
 			},
-			setup: func(t *testing.T) (any, error) {
+			setup: func(t *testing.T) (any, error) { //nolint:thelper // inline test closure
 				t.Logf("all settings: %#v", viper.AllSettings())
 
 				assert.Equal(t, "trace", viper.GetString("log.level"))
 				assert.Equal(t, "100.64.0.0/10", viper.GetString("prefixes.v4"))
 				assert.False(t, viper.GetBool("database.sqlite.write_ahead_log"))
 
-				return nil, nil
+				return nil, nil //nolint:nilnil // test setup returns nil to indicate no expected value
 			},
 			want: nil,
 		},
@@ -300,7 +303,7 @@ func TestReadConfigFromEnv(t *testing.T) {
 				// "HEADSCALE_DNS_NAMESERVERS_SPLIT":  `{foo.bar.com: ["1.1.1.1"]}`,
 				// "HEADSCALE_DNS_EXTRA_RECORDS":      `[{ name: "prometheus.myvpn.example.com", type: "A", value: "100.64.0.4" }]`,
 			},
-			setup: func(t *testing.T) (any, error) {
+			setup: func(t *testing.T) (any, error) { //nolint:thelper // inline test closure
 				t.Logf("all settings: %#v", viper.AllSettings())
 
 				dns, err := dns()
@@ -335,6 +338,7 @@ func TestReadConfigFromEnv(t *testing.T) {
 			}
 
 			viper.Reset()
+
 			err := LoadConfig("testdata/minimal.yaml", true)
 			require.NoError(t, err)
 
@@ -418,11 +422,10 @@ server_url: "https://derp.no"
 }
 
 func TestTLSConfigValidation(t *testing.T) {
-	tmpDir, err := os.MkdirTemp("", "headscale")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// defer os.RemoveAll(tmpDir)
+	tmpDir := t.TempDir()
+
+	var err error
+
 	configYaml := []byte(`---
 tls_letsencrypt_hostname: example.com
 tls_letsencrypt_challenge_type: ""
@@ -432,6 +435,7 @@ noise:
 
 	// Populate a custom config file
 	configFilePath := filepath.Join(tmpDir, "config.yaml")
+
 	err = os.WriteFile(configFilePath, configYaml, 0o600)
 	if err != nil {
 		t.Fatalf("Couldn't write file %s", configFilePath)
@@ -467,12 +471,113 @@ server_url: http://127.0.0.1:8080
 tls_letsencrypt_hostname: example.com
 tls_letsencrypt_challenge_type: TLS-ALPN-01
 `)
+
 	err = os.WriteFile(configFilePath, configYaml, 0o600)
 	if err != nil {
 		t.Fatalf("Couldn't write file %s", configFilePath)
 	}
+
 	err = LoadConfig(tmpDir, false)
 	require.NoError(t, err)
+}
+
+func TestPKCEMethodValidation(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// OIDC is active (issuer set) with PKCE enabled and an invalid method.
+	// There is no oidc.enabled key. validateServerConfig must reject the
+	// invalid method rather than silently skipping the check.
+	configYaml := []byte(`---
+noise:
+  private_key_path: noise_private.key
+server_url: http://127.0.0.1:8080
+dns:
+  override_local_dns: false
+oidc:
+  issuer: https://idp.example.com
+  client_id: headscale
+  pkce:
+    enabled: true
+    method: S256-typo
+`)
+
+	configFilePath := filepath.Join(tmpDir, "config.yaml")
+	err := os.WriteFile(configFilePath, configYaml, 0o600)
+	require.NoError(t, err)
+
+	err = LoadConfig(tmpDir, false)
+	require.NoError(t, err)
+
+	err = validateServerConfig()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), errInvalidPKCEMethod.Error())
+}
+
+// TestOIDCConfigValidation covers the issuer-URL and required-field checks that
+// fail an unworkable OIDC setup fast at config load.
+func TestOIDCConfigValidation(t *testing.T) {
+	tests := []struct {
+		name      string
+		oidcBlock string
+		wantErr   string
+	}{
+		{
+			name: "non-http issuer",
+			oidcBlock: `
+  issuer: ftp://idp.example.com
+  client_id: headscale
+  client_secret: sekret`,
+			wantErr: "valid http(s) URL",
+		},
+		{
+			name: "missing client_id",
+			oidcBlock: `
+  issuer: https://idp.example.com
+  client_secret: sekret`,
+			wantErr: "client_id is required",
+		},
+		{
+			name: "missing client_secret",
+			oidcBlock: `
+  issuer: https://idp.example.com
+  client_id: headscale`,
+			wantErr: "client_secret",
+		},
+		{
+			name: "valid",
+			oidcBlock: `
+  issuer: https://idp.example.com
+  client_id: headscale
+  client_secret: sekret`,
+			wantErr: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			configYaml := []byte(`---
+noise:
+  private_key_path: noise_private.key
+server_url: http://127.0.0.1:8080
+dns:
+  override_local_dns: false
+oidc:` + tt.oidcBlock + "\n")
+
+			require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "config.yaml"), configYaml, 0o600))
+			require.NoError(t, LoadConfig(tmpDir, false))
+
+			err := validateServerConfig()
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+
+				return
+			}
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
 }
 
 // OK
@@ -532,7 +637,194 @@ func TestSafeServerURL(t *testing.T) {
 
 				return
 			}
+
 			assert.NoError(t, err)
 		})
 	}
+}
+
+// TestConfigJSONOmitsSecrets verifies that marshalling a [Config] to JSON
+// (as /debug/config does via [state.State.DebugConfig]) does not leak the
+// Postgres password, the OIDC client secret, or the headscale admin
+// API key. Operators who widen metrics_listen_addr to 0.0.0.0 should
+// not be able to read these back via debug endpoints reachable over
+// CGNAT/loopback.
+func TestConfigJSONOmitsSecrets(t *testing.T) {
+	const (
+		secretPostgresPass = "p0stgres-secret-marker"
+		secretClientSecret = "oidc-client-secret-marker"    //nolint:gosec // test marker, not a real credential
+		secretAPIKey       = "headscale-cli-api-key-marker" //nolint:gosec // test marker, not a real credential
+	)
+
+	cfg := &Config{
+		Database: DatabaseConfig{
+			Postgres: PostgresConfig{
+				Pass: secretPostgresPass,
+			},
+		},
+		OIDC: OIDCConfig{
+			ClientSecret: secretClientSecret,
+		},
+		CLI: CLIConfig{
+			APIKey: secretAPIKey,
+		},
+	}
+
+	out, err := json.Marshal(cfg)
+	require.NoError(t, err)
+
+	body := string(out)
+	for _, secret := range []string{secretPostgresPass, secretClientSecret, secretAPIKey} {
+		assert.NotContains(t, body, secret,
+			"marshalled Config must not contain secret %q", secret)
+	}
+}
+
+//nolint:goconst // repeated CIDR strings are test fixtures, not refactor candidates
+func TestTrustedProxies(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   any
+		want    []netip.Prefix
+		wantErr string
+	}{
+		{
+			name:  "unset",
+			input: nil,
+			want:  nil,
+		},
+		{
+			name:  "empty",
+			input: []string{},
+			want:  nil,
+		},
+		{
+			name:  "single-v4",
+			input: []string{"10.0.0.0/16"},
+			want:  []netip.Prefix{netip.MustParsePrefix("10.0.0.0/16")},
+		},
+		{
+			name:  "single-v6",
+			input: []string{"fd00::/8"},
+			want:  []netip.Prefix{netip.MustParsePrefix("fd00::/8")},
+		},
+		{
+			name:  "mixed-v4-v6",
+			input: []string{"127.0.0.1/32", "::1/128", "10.0.0.0/16"},
+			want: []netip.Prefix{
+				netip.MustParsePrefix("127.0.0.1/32"),
+				netip.MustParsePrefix("::1/128"),
+				netip.MustParsePrefix("10.0.0.0/16"),
+			},
+		},
+		{
+			name:  "non-canonical-masked",
+			input: []string{"10.0.0.5/16"},
+			want:  []netip.Prefix{netip.MustParsePrefix("10.0.0.0/16")},
+		},
+		{
+			name:    "bare-ip-rejected",
+			input:   []string{"10.0.0.1"},
+			wantErr: `trusted_proxies[0] "10.0.0.1"`,
+		},
+		{
+			name:    "garbage-reports-index",
+			input:   []string{"10.0.0.0/16", "not-an-ip"},
+			wantErr: `trusted_proxies[1] "not-an-ip"`,
+		},
+		{
+			name:    "ipv4-zero-rejected",
+			input:   []string{"0.0.0.0/0"},
+			wantErr: "0.0.0.0/0 and ::/0 are not allowed",
+		},
+		{
+			name:    "ipv6-zero-rejected",
+			input:   []string{"::/0"},
+			wantErr: "0.0.0.0/0 and ::/0 are not allowed",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			viper.Reset()
+
+			if tt.input != nil {
+				viper.Set("trusted_proxies", tt.input)
+			}
+
+			got, err := trustedProxies()
+
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+
+				return
+			}
+
+			require.NoError(t, err)
+
+			if diff := cmp.Diff(tt.want, got, cmpopts.EquateComparable(netip.Prefix{})); diff != "" {
+				t.Errorf("trustedProxies() mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// DNS names are case-insensitive, but MagicDNS resolution in clients matches
+// extra records by exact name, so mixed-case record names never resolve.
+func TestExtraRecordsAreLowercased(t *testing.T) {
+	mixed := []tailcfg.DNSRecord{
+		{Name: "Printer.fritz.box", Type: "A", Value: "192.168.1.2"},
+		{Name: "NAS.FRITZ.BOX", Type: "A", Value: "192.168.1.3"},
+	}
+	want := []tailcfg.DNSRecord{
+		{Name: "printer.fritz.box", Type: "A", Value: "192.168.1.2"},
+		{Name: "nas.fritz.box", Type: "A", Value: "192.168.1.3"},
+	}
+
+	tcfg := dnsToTailcfgDNS(DNSConfig{
+		MagicDNS:     true,
+		BaseDomain:   "example.com",
+		ExtraRecords: mixed,
+	})
+	if diff := cmp.Diff(want, tcfg.ExtraRecords); diff != "" {
+		t.Errorf("dnsToTailcfgDNS extra records mismatch (-want +got):\n%s", diff)
+	}
+
+	cfg := &Config{TailcfgDNSConfig: &tailcfg.DNSConfig{}}
+	cfg.SetExtraRecords(mixed)
+
+	if diff := cmp.Diff(want, cfg.TailcfgDNSConfig.ExtraRecords); diff != "" {
+		t.Errorf("SetExtraRecords mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestServesRoute(t *testing.T) {
+	v4 := netip.MustParsePrefix("100.64.0.0/10")
+	v6 := netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+	cfg := &Config{PrefixV4: &v4, PrefixV6: &v6}
+
+	for route, want := range map[string]bool{
+		"100.64.0.11/32":                   false,
+		"fd7a:115c:a1e0::b/128":            false,
+		"::ffff:100.64.0.11/128":           false,
+		"100.64.1.2/31":                    true,
+		"100.64.2.0/24":                    true,
+		"fd7a:115c:a1e0::1:2/127":          true,
+		"fd7a:115c:a1e0::2:0/120":          true,
+		"::ffff:100.64.0.0/112":            true,
+		"100.64.0.8/29":                    true,
+		"0.0.0.0/1":                        true,
+		"0.0.0.0/0":                        true,
+		"10.9.0.1/32":                      true,
+		"::ffff:10.9.0.1/128":              true,
+		"fd00::1/128":                      true,
+		"fd7a:115c:a1e0:b1a:0:7:a09:5/128": true,
+	} {
+		assert.Equalf(t, want, cfg.ServesRoute(netip.MustParsePrefix(route)), "%s", route)
+	}
+
+	// Only the configured ranges hold nodes.
+	narrow := netip.MustParsePrefix("100.64.0.0/24")
+	assert.True(t, (&Config{PrefixV4: &narrow}).ServesRoute(netip.MustParsePrefix("100.100.0.1/32")))
 }
